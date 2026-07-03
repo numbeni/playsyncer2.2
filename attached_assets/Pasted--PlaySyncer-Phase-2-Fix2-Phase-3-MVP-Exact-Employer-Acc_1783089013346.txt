@@ -1,0 +1,821 @@
+# PlaySyncer — Phase 2-Fix2 + Phase 3 MVP
+## Exact Employer Account Format + Manual Account Operations
+
+Act as a Senior Product Engineer, React/TypeScript Engineer, Express/Drizzle Backend Engineer, Security-aware CRUD Reviewer, and Release Safety Engineer.
+
+Before implementing anything, carefully inspect the current repository, current Accounts Workspace, existing OpenAPI contract, generated client, backend routes, validators, services, repositories, and database schema.
+
+This phase has two goals:
+
+1. Fix the Accounts Workspace display so it matches the employer specification exactly.
+2. Add safe manual account operations:
+   - Add Account
+   - Edit Account
+   - Manage Slots
+   - Add/Edit customer assignments on slots if existing domain supports it
+   - Safe Delete/Disable Account flow
+
+Do not implement WooCommerce, Orders Queue, Delivery Engine, OTP, SMS, final Authentication, Payroll, Reporting, Nextcloud Talk, or Encryption.
+
+Do not redesign the whole app.
+Do not change the tech stack.
+Do not add dependencies unless absolutely necessary.
+
+============================================================
+SOURCE OF TRUTH — EMPLOYER ACCOUNT SPEC
+============================================================
+
+The employer requires:
+
+Inside each Game page:
+
+- There must be an "افزودن اکانت" button.
+- Admins can add accounts only if they have permission.
+- Each account has an automatic account number.
+- Accounts must be displayed vertically, similar to Telegram Saved Messages.
+- The main visible account format must be in English exactly like:
+
+Name: God of War [Number]
+User: godofwar@outlook.com
+Pass: 993H5h3aN8hl
+Backup: whB89K | BrJyF4 | cNwctB | g9cG4c | 4TRzgK | 2by2Ss | yw7LCw | 7p8GZR
+- - - - - - - - - - - - - - - - - - -
+Z2 5: ✅
+Z2 5: ❌ 09305200914 (#93103)
+Z2 4: ✅
+Z3 5: ✅
+
+The employer also requires the account details section to show English labels:
+
+Email: godofwar@outlook.com
+Email Password: 993H5h3aN8hl
+Online ID: nimble-guise75
+Entered Date: 2001.08.27
+Family Management: godofwar0@outlook.com
+
+Important:
+Entered Date means the account birth date / entered date from account data, not the database createdAt date.
+
+============================================================
+CRITICAL BUSINESS RULE — MULTI CUSTOMER PER SLOT
+============================================================
+
+A slot/capacity may have multiple customers.
+
+Do NOT enforce one customer per slot.
+
+Do NOT show only the first customer.
+
+Use activeCustomers[] as the primary source.
+
+Display multiple customers on the same line using &.
+
+Example:
+
+Z3 5: ❌ 09305200914 (#93103) & 09305200915 (#93104) & 09305200916 (#93105)
+
+Do not reintroduce old single-active-customer logic.
+
+============================================================
+CURRENT OBSERVED UI ISSUE
+============================================================
+
+The current UI is close but not exact.
+
+Problems visible in the current Accounts Workspace:
+
+1. The main account block does not exactly match the employer format.
+2. Name is not rendered as:
+   Name: Game Title [Number]
+3. Some slot/customer lines wrap or split incorrectly instead of following the required line format.
+4. Details section does not exactly match the employer's English fields.
+5. Entered Date / Birth Date is not shown in the required position/format.
+6. Family Management / parent account is not shown exactly as required.
+7. Add/Edit/Delete controls are present but disabled; the employer requires these operations to exist based on permissions.
+
+Fix these problems.
+
+============================================================
+PHASE STRUCTURE
+============================================================
+
+Implement this in controlled parts.
+
+PART A:
+Exact Display Fix
+
+PART B:
+Manual Add Account
+
+PART C:
+Manual Edit Account
+
+PART D:
+Slot and Customer Management MVP
+
+PART E:
+Safe Delete / Disable Account Flow
+
+PART F:
+OpenAPI / Generated Client Alignment
+
+PART G:
+Validation and Documentation
+
+============================================================
+PART A — EXACT ACCOUNT DISPLAY FORMAT
+============================================================
+
+Update the Accounts Workspace display to match the employer format.
+
+The main account card must include one LTR/English/monospace block that renders like this:
+
+Name: {gameTitle} [#{accountNumber}]
+User: {email}
+Pass: {password}
+Backup: {backupCodes joined with " | "}
+- - - - - - - - - - - - - - - - - - -
+{slot lines}
+
+Rules:
+
+- Use "Name:", "User:", "Pass:", "Backup:" exactly.
+- Use English labels.
+- Use LTR direction.
+- Use monospace font.
+- Keep it copy-friendly.
+- Do not use Persian labels inside the main credential block.
+- Do not use UUID as account identity.
+- Use accountNumber / inventoryNumber.
+- Use square brackets around the account number:
+  Name: Marvel's Spider-Man 2 [#1]
+
+If accountNumber is available, use it.
+If only inventoryNumber is available, use it.
+If both exist, prefer accountNumber if that is the current API alias.
+
+The separator line must appear directly after Backup:
+
+- - - - - - - - - - - - - - - - - - -
+
+Do not replace this with unrelated UI dividers inside the credential block.
+
+============================================================
+PART A.1 — SLOT LINE FORMAT
+============================================================
+
+Slot lines must be rendered inside or directly under the same LTR account display block.
+
+Required format:
+
+Z2 5: ✅
+Z2 5: ❌ 09305200914 (#93103)
+Z2 4: ✅
+Z3 5: ❌ 09305200914 (#93103) & 09305200915 (#93104)
+
+Label conversion:
+
+slotType Z2 + platform PS5 => Z2 5
+slotType Z2 + platform PS4 => Z2 4
+slotType Z3 + platform PS5 => Z3 5
+slotType Z3 + platform PS4 => Z3 4
+
+Status display:
+
+available:
+Z2 5: ✅
+
+sold:
+Z2 5: ❌ phone (#order)
+
+reserved:
+Use ❌ or 🟡 based on current design, but customer data must still show if activeCustomers exists.
+
+disabled:
+Use ⚪ or disabled style.
+
+Important:
+
+If activeCustomers[] exists and has records, show them regardless of slot.status mismatch.
+Do not hide customer data just because slot.status is not sold/reserved.
+
+Customer format:
+
+phoneNumber (#orderReference)
+
+If orderReference already includes "#", do not duplicate it.
+If orderReference does not include "#", render it as (#orderReference).
+
+Multiple customers:
+
+customer1 (#order1) & customer2 (#order2) & customer3 (#order3)
+
+============================================================
+PART A.2 — SLOT ORDERING
+============================================================
+
+Render slots in a stable employer-friendly order:
+
+For PS5_ONLY accounts:
+1. Z2 5
+2. Z2 5
+3. Z3 5
+
+For PS4_PS5 accounts:
+1. Z2 5
+2. Z2 5
+3. Z2 4
+4. Z3 5
+
+The database may contain flexible slot combinations.
+
+Do not fake missing slots.
+
+Render actual slots from API, but sort them in the expected order.
+
+If there are duplicate Z2 PS5 slots, render both as separate rows.
+
+If a displayOrder field exists, use it first.
+If not, use a stable sort by:
+platform/slotType expected order + createdAt/id fallback.
+
+Do not introduce schema changes just for display ordering unless absolutely necessary.
+
+============================================================
+PART A.3 — BACKUP CODES FORMAT
+============================================================
+
+backupCodes may be JSON.
+
+Render safely.
+
+Supported shapes:
+
+- string[]
+- { codes: string[] }
+- object with string values
+- null/empty
+- unexpected object
+
+Required output:
+
+Backup: code1 | code2 | code3
+
+Never render:
+
+[object Object]
+
+If no backup code exists:
+
+Backup: —
+
+============================================================
+PART A.4 — DETAILS ACCORDION EXACT FORMAT
+============================================================
+
+The "مشاهده اطلاعات اکانت" accordion must show an inner English/LTR block.
+
+The first visible fields must follow this exact style:
+
+Email: {email}
+Email Password: {emailPassword}
+Online ID: {onlineId}
+Entered Date: {birthDate}
+Family Management: {familyManagementEmail}
+
+Important:
+
+- Entered Date maps to account.birthDate.
+- Do not use createdAt as Entered Date.
+- Family Management maps to familyManagementEmail / parent account email.
+- If familyManagementPassword exists, show it as an additional optional row after the required fields:
+  Family Management Password: {value}
+- Keep values LTR.
+- Keep labels English.
+- If field is missing, show —
+- Do not crash on null fields.
+
+Additional fields may appear after the exact required block:
+
+Backup Codes:
+Notes:
+Platform Type:
+Status:
+
+But the exact employer fields must be first.
+
+Remove or demote unrelated Persian date cards such as database createdAt/updatedAt if they visually interrupt the employer-required details block.
+CreatedAt/UpdatedAt may be shown in a secondary metadata area, not as replacement for Entered Date.
+
+============================================================
+PART A.5 — PASSWORD VISIBILITY
+============================================================
+
+Use eye-toggle for sensitive fields:
+
+- Pass
+- Email Password
+- Family Management Password if displayed
+
+The employer format shows actual Pass, but for operational safety the UI may mask by default as long as the eye-toggle reveals it.
+
+Do not log secrets to console.
+
+Do not expose secrets in error messages.
+
+The credential block must remain copy-friendly.
+
+============================================================
+PART B — MANUAL ADD ACCOUNT
+============================================================
+
+Implement the "افزودن اکانت" button properly.
+
+In the Accounts Workspace header, clicking "افزودن اکانت" must open a modal/drawer form.
+
+The form must create an account for the current game.
+
+Required form fields:
+
+- email
+- PlayStation password
+- emailPassword
+- onlineId
+- birthDate / Entered Date
+- familyManagementEmail
+- familyManagementPassword if supported by backend
+- backupCodes
+- platformType
+- notes
+
+The gameId must be taken from the current page route/context.
+Do not let the user manually choose another game inside this page.
+
+Account number must be generated by the backend.
+Do not let the user manually enter accountNumber/inventoryNumber.
+
+Backup codes input:
+
+- Use textarea.
+- Accept one code per line OR codes separated by | or comma.
+- Normalize into the JSON format expected by backend.
+- Display preview as:
+  code1 | code2 | code3
+
+Platform Type options:
+
+- PS5_ONLY
+- PS4_PS5
+
+Show Persian UI labels, but data fields map cleanly to backend.
+
+============================================================
+PART B.1 — DEFAULT SLOT CREATION ON ADD ACCOUNT
+============================================================
+
+When adding an account, slots/capacities must be created based on platformType.
+
+Required default slots:
+
+For PS5_ONLY:
+
+1. Z2 PS5
+2. Z2 PS5
+3. Z3 PS5
+
+For PS4_PS5:
+
+1. Z2 PS5
+2. Z2 PS5
+3. Z2 PS4
+4. Z3 PS5
+
+Implementation preference:
+
+Prefer an atomic backend service/endpoint to create account + default slots together.
+
+If an endpoint already exists for account creation and slot creation separately, inspect it.
+
+If separate calls are currently the only available implementation:
+- Create account first.
+- Create default slots immediately after.
+- If slot creation fails, show a clear error and document the partial-state risk.
+- Prefer adding a small backend transaction-based service if current architecture supports it safely.
+
+Do not create fake frontend-only slots.
+
+Do not hardcode UI slots that do not exist in DB.
+
+If adding a new composite endpoint is necessary, update:
+
+- backend route
+- service
+- validator
+- OpenAPI
+- generated client
+- docs
+
+Keep it minimal and scoped.
+
+============================================================
+PART C — MANUAL EDIT ACCOUNT
+============================================================
+
+Implement Edit Account operation for existing accounts.
+
+The edit button should open a modal/drawer.
+
+Editable fields:
+
+- email
+- password
+- emailPassword
+- onlineId
+- birthDate / Entered Date
+- familyManagementEmail
+- familyManagementPassword if supported
+- backupCodes
+- notes
+- status
+
+PlatformType editing:
+
+- Allow editing only if it is safe.
+- If changing platformType would require slot restructuring, either:
+  1. block it with a clear message, or
+  2. allow it only without auto-changing existing slots and document this behavior.
+
+Do not silently delete or recreate slots when platformType changes.
+
+Name field:
+
+The employer format says Name: Game [Number].
+If there is no separate account name field in schema, do not add a new schema field.
+Use game title + account number.
+If a separate displayName already exists, use it.
+Otherwise document that Name is derived from Game title and account number.
+
+After successful edit:
+
+- Refresh current game accounts list.
+- Show success toast/message if existing UI utilities support it.
+- Show validation errors clearly.
+
+============================================================
+PART D — SLOT MANAGEMENT MVP
+============================================================
+
+Implement minimal safe slot management inside the account card or edit modal.
+
+Allowed operations:
+
+1. Change slot status:
+   - available
+   - reserved
+   - sold
+   - disabled
+
+2. Add customer to a slot:
+   - phoneNumber
+   - orderReference
+   - description
+
+3. Update customer status if existing endpoint supports it:
+   - ACTIVE
+   - INACTIVE
+   - REFUNDED
+   - TRANSFERRED
+   - CANCELLED
+
+Critical:
+
+- Adding a second customer to the same slot must be allowed.
+- Do not reject multiple ACTIVE customers.
+- Do not overwrite previous customers.
+- Do not remove historical customers.
+
+Customer display must update immediately after add/update.
+
+If backend endpoints already exist, use them.
+If not, implement only the minimal required backend route/service/validator/OpenAPI/client changes.
+
+============================================================
+PART E — DELETE / DISABLE ACCOUNT FLOW
+============================================================
+
+The employer requires "حذف کامل اکانت" only for admins with proper permission and final confirmation.
+
+Because real permission system may not be fully implemented yet, implement this safely.
+
+Rules:
+
+1. Never expose an unguarded destructive delete.
+2. Require confirmation modal.
+3. Confirmation modal must show:
+   - account number
+   - game title
+   - warning text
+4. Require explicit typed confirmation:
+   DELETE #{accountNumber}
+   or a Persian equivalent.
+
+Permission gating:
+
+- If current user/role information exists, allow only SUPER_ADMIN or equivalent.
+- In AUTH_BYPASS mode, treat current user as SUPER_ADMIN only if current project already does that.
+- If permission source does not exist, keep hard delete disabled and implement Disable Account instead.
+
+Preferred behavior:
+
+A. Disable Account
+- Always safer.
+- Sets account status to disabled.
+- Does not delete customer history.
+
+B. Hard Delete
+- Only if backend already supports it safely OR you implement it with strict checks.
+- If account has active customers, block hard delete and instruct user to disable instead.
+- If account has no customers/history, hard delete may proceed after confirmation.
+- Do not cascade-delete customer history silently unless explicitly documented.
+
+If hard delete endpoint is not safe, do not fake it.
+Document it as future work.
+
+The UI label may show:
+حذف کامل اکانت
+
+But if true hard delete is blocked, explain:
+برای حفظ سوابق مشتریان، ابتدا غیرفعال‌سازی انجام می‌شود. حذف کامل فقط برای اکانت بدون سابقه مشتری مجاز است.
+
+============================================================
+PART F — PERMISSION-AWARE STRUCTURE
+============================================================
+
+The employer says editing depends on admin access level.
+
+Do not implement full Staff/Permission system in this phase unless already available.
+
+Instead:
+
+- Create a small local capability helper if needed:
+  canAddAccount
+  canEditAccount
+  canDeleteAccount
+  canManageSlots
+  canManageCustomers
+
+Map it to existing current user/session data if available.
+
+If no real permission exists:
+- In AUTH_BYPASS dev mode, treat as SUPER_ADMIN.
+- Add TODO comments for future Staff Management integration.
+- Do not build full staff management now.
+
+Controls must be ready for permission gating.
+
+============================================================
+PART G — BACKEND / OPENAPI / CLIENT ALIGNMENT
+============================================================
+
+If manual operations require backend changes, keep them minimal and aligned.
+
+For any new/changed endpoint:
+
+- Update backend route
+- Update service
+- Update repository if needed
+- Update Zod validator
+- Update OpenAPI
+- Run codegen
+- Use generated client/types in frontend
+
+Do not manually edit generated files.
+
+Prefer existing endpoints if already available.
+
+Expected endpoints may include existing or new minimal equivalents:
+
+- POST /accounts or POST /games/{gameId}/accounts/full
+- PATCH /accounts/{accountId}
+- PATCH /accounts/{accountId}/status
+- DELETE /accounts/{accountId} only if safe
+- POST /accounts/{accountId}/slots
+- PATCH /slots/{slotId}
+- POST /slots/{slotId}/customers
+- PATCH /customers/{customerId}/status
+
+Do not add unrelated endpoints.
+
+============================================================
+PART H — VALIDATION RULES
+============================================================
+
+Frontend and backend validation must be consistent.
+
+Required validation:
+
+Account:
+
+- email required and valid format if possible
+- password required for create
+- emailPassword optional/required based on current business assumption
+- onlineId optional but trimmed
+- birthDate optional but must be valid date-like value if provided
+- backupCodes parsed safely
+- platformType required on create
+- notes optional
+
+Slot:
+
+- slotType must be Z2 or Z3
+- platform must be PS4 or PS5
+- status must be valid enum
+
+Customer:
+
+- phoneNumber required
+- orderReference required if business requires order traceability
+- description optional
+- status valid enum
+
+Do not allow invalid enum strings.
+
+Show validation errors in Persian UI.
+
+============================================================
+PART I — UI/UX REQUIREMENTS FOR FORMS
+============================================================
+
+Use existing UI components and theme.
+
+No new dependency.
+
+Add Account Modal:
+
+- title: افزودن اکانت
+- clear fields
+- submit button
+- cancel button
+- loading state
+- error state
+
+Edit Account Modal:
+
+- title: ویرایش اکانت #{accountNumber}
+- prefilled values
+- save button
+- cancel button
+
+Slot/Customer controls:
+
+- compact
+- do not clutter main card
+- can be inside accordion or "عملیات" section
+- customer add form can be small modal
+
+Delete/Disable confirmation:
+
+- clear danger styling
+- explicit confirm
+- no accidental delete
+
+After operations:
+
+- refresh accounts list
+- keep user on same game page
+- show clear result
+
+============================================================
+PART J — DO NOT BREAK EXACT DISPLAY
+============================================================
+
+After adding operations, the main display must still match the employer format.
+
+Do not replace the exact display block with generic cards/table layout.
+
+Do not make account cards too tall unless details accordion is open.
+
+Do not hide core fields behind edit forms.
+
+Main display must always show:
+
+Name
+User
+Pass
+Backup
+Separator
+Slot lines
+
+============================================================
+PART K — DOCUMENTATION
+============================================================
+
+Update docs/INVENTORY_CORE.md.
+
+Add section:
+
+Phase 2-Fix2 + Phase 3 MVP — Exact Account Display and Manual Operations
+
+Document:
+
+- exact employer display format implemented
+- Entered Date maps to birthDate
+- Family Management maps to familyManagementEmail
+- Name is game title + account number unless schema has displayName
+- Add Account creates default slots based on platformType
+- Multiple customers per slot remain supported
+- Edit Account fields
+- Slot/customer management behavior
+- Delete vs Disable safety decision
+- Permission gating status
+- Any deferred work
+
+============================================================
+PART L — VALIDATION COMMANDS
+============================================================
+
+Inspect scripts first.
+
+Run safe validation:
+
+- pnpm run typecheck
+
+If OpenAPI changed:
+- run existing codegen command
+- then typecheck again
+
+If frontend build is safe:
+- run frontend build or root build if available and not requiring unavailable services
+
+Do not run DB push unless schema changes were absolutely necessary.
+Avoid schema changes.
+
+Do not run destructive seed.
+
+If a command fails, fix the smallest scoped issue.
+
+============================================================
+FINAL REPORT REQUIRED
+============================================================
+
+At the end, provide a concise report:
+
+1. Files changed
+2. Exact display fixes
+3. Screenshot/visual description of corrected Name/User/Pass/Backup block
+4. Details accordion fields and Entered Date mapping
+5. Family Management mapping
+6. Add Account implementation details
+7. Default slot creation behavior
+8. Edit Account implementation details
+9. Slot/customer management details
+10. Delete/Disable behavior and safety rules
+11. Permission/capability gating behavior
+12. Backend/OpenAPI/client changes if any
+13. Validation commands run
+14. Any failures/warnings
+15. Remaining risks/future work
+16. Confirmation that WooCommerce/Orders/Auth/OTP/SMS were not implemented
+
+============================================================
+SUCCESS CRITERIA
+============================================================
+
+This phase succeeds only if:
+
+Display:
+
+- Account card exactly follows Name/User/Pass/Backup format.
+- Name renders as Game Title [#Number].
+- Main display block is English/LTR/monospace/copy-friendly.
+- Separator line appears after Backup.
+- Slot lines follow Z2 5 / Z2 4 / Z3 5 format.
+- Multiple customers render with &.
+- Details accordion shows:
+  Email
+  Email Password
+  Online ID
+  Entered Date
+  Family Management
+- Entered Date uses birthDate, not createdAt.
+- Family Management uses familyManagementEmail.
+- No [object Object] appears for backup codes.
+- No UUID is used as the operator-facing account identity.
+
+Operations:
+
+- Add Account works manually for the current game.
+- Account number is generated by backend.
+- Default slots are created based on platformType.
+- Edit Account works for allowed fields.
+- Add customer to slot works and allows multiple customers.
+- Slot status management works if supported.
+- Delete/Disable flow is safe and confirmation-gated.
+- No unguarded destructive delete exists.
+- UI refreshes after operations.
+
+Quality:
+
+- Typecheck passes.
+- OpenAPI/generated client is aligned if backend changed.
+- No unrelated modules are implemented.

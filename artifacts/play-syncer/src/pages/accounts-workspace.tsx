@@ -6,9 +6,11 @@ import {
 } from "@workspace/api-client-react";
 import { Skeleton } from "@/components/ui/skeleton";
 import { Button } from "@/components/ui/button";
-import { ArrowRight, AlertCircle, Lock, Plus } from "lucide-react";
+import { ArrowRight, AlertCircle, Lock } from "lucide-react";
 import { toPersianDigits } from "@/lib/persian";
 import { AccountCard, AccountCardSkeleton } from "@/components/accounts/AccountCard";
+import { AddAccountDialog } from "@/components/accounts/AddAccountDialog";
+import { useAccountCapabilities } from "@/lib/permissions";
 
 // ------------------------------------------------------------------
 // Main Page
@@ -20,6 +22,7 @@ export default function AccountsWorkspace() {
   const { data, isLoading, isError } = useGetGameAccounts(gameId, {
     query: { queryKey: getGetGameAccountsQueryKey(gameId) },
   });
+  const capabilities = useAccountCapabilities();
 
   const game = data?.game;
   const accounts = data?.accounts ?? [];
@@ -63,22 +66,18 @@ export default function AccountsWorkspace() {
             </>
           )}
         </div>
-        {/*
-          TODO(Phase 3 — Operations): wire this to a real "create account"
-          form + permission check (admin role) once the permission model
-          exists. POST /api/accounts already exists on the backend, but it
-          has no permission gating yet — keep this disabled until an admin
-          access-level check can safely gate it, per employer spec.
-        */}
-        <Button
-          size="sm"
-          disabled
-          title="نیازمند سطح دسترسی — در فاز عملیات فعال می‌شود"
-          className="gap-1.5 mt-0.5 shrink-0"
-        >
-          <Plus className="w-4 h-4" />
-          <span>افزودن اکانت</span>
-        </Button>
+        {capabilities.canAddAccount ? (
+          <AddAccountDialog gameId={gameId} />
+        ) : (
+          <Button
+            size="sm"
+            disabled
+            title="نیازمند سطح دسترسی مدیر"
+            className="gap-1.5 mt-0.5 shrink-0"
+          >
+            <span>افزودن اکانت</span>
+          </Button>
+        )}
       </div>
 
       {/* ── Error state ── */}
@@ -123,7 +122,7 @@ export default function AccountsWorkspace() {
               animate={{ opacity: 1, y: 0 }}
               transition={{ delay: idx * 0.06 }}
             >
-              <AccountCard account={account} game={game} />
+              <AccountCard account={account} game={game} gameId={gameId} />
             </motion.div>
           ))}
         </motion.div>

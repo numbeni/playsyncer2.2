@@ -335,3 +335,39 @@ These are intentionally inert — no click handlers are wired — until an admin
 - `pnpm run typecheck` (root, builds workspace libs first) passes cleanly across all packages.
 - Manually verified in the running preview against multiple games/accounts: masked/revealed Pass and Email Password fields, pipe-joined Backup codes, mixed available (✅) and occupied (❌, multi-customer) slot lines, empty-history Persian message, and disabled Add/Edit/Delete affordances with tooltips.
 - `platformType` available for routing to PS4-compatible or PS5-only fulfillment paths
+
+---
+
+## Phase 2-Fix2 + Phase 3 MVP — Exact Format Fixes + Real Manual Operations
+
+**Scope: UI only.** No WooCommerce, Orders, Auth/OTP/SMS, schema, or migration changes. No new backend endpoints were added (Part G of the spec — "Backend/OpenAPI changes" — is a documented no-op; all required mutations already existed as generated react-query hooks).
+
+### A. Exact Display Format Fixes (Fix2)
+- `Name` now renders as `{gameTitle} [#{accountNumber}]` (bracketed number) via `formatAccountName()` in `accountFormat.ts`, replacing the previous unbracketed `{title} {number}` string.
+- A literal separator line (`CREDENTIAL_SEPARATOR = "- - - - - - - - - - - - - - - - - - -"`) is now rendered between `Backup:` and the slot lines, matching the employer's plain-text template exactly (previously a dashed CSS border stood in for it).
+- Slot lines now always show `activeCustomers[]` content whenever the array is non-empty, regardless of `slot.status` — the old `isOccupied` gate (`status === "sold" || "reserved"`) hid customer data on slots in other states (e.g. `disabled`) even when customers were attached. This was a genuine display bug relative to the spec's "always show customers if present" rule.
+- Slots are now rendered in a stable, deterministic order via `sortSlots()` — `Z2 PS5, Z2 PS5, Z2 PS4, Z3 PS5, Z3 PS4` — instead of whatever order the API happened to return, with `createdAt` then `id` as tiebreakers for duplicate `(slotType, platform)` pairs.
+- Details accordion field order now matches the spec's required English sequence exactly: `Email`, `Email Password`, `Online ID`, `Entered Date`, `Family Management`, then optional `Family Management Password`, followed by a secondary block (`Backup Codes`, `Platform Type`, `Status`) and demoted DB metadata (`createdAt`/`updatedAt`, relabeled "تاریخ ثبت در سیستم" to avoid confusion with `Entered Date`).
+- `Entered Date` is explicitly sourced from `account.birthDate` (never `createdAt`) — this was already correct in Phase 2 and is unchanged, just re-verified against the new field ordering.
+
+### B. Real Manual Operations (Phase 3 MVP)
+Four new components replace the disabled/TODO placeholders from Phase 2:
+
+- **`AddAccountDialog.tsx`** — full form (react-hook-form + zod) for `email`, `password`, `emailPassword`, `onlineId`, `familyManagementEmail`/`Password`, `backupCodes` (freeform textarea parsed into an array), `birthDate`, `notes`, `platformType`. On submit: calls `useCreateAccount`, then sequentially calls `useCreateSlot` for each entry in `defaultSlotsForPlatformType(platformType)` (4 slots for `PS4_PS5`, 3 for `PS5_ONLY`). Partial slot-creation failures are surfaced as a toast rather than silently swallowed or rolled back (no backend transaction/rollback endpoint exists for this).
+- **`EditAccountDialog.tsx`** — prefilled edit form for all account fields including `status`. `platformType` is intentionally rendered as a disabled, read-only field with an explanatory tooltip — changing it after slots exist would desync the slot set from `defaultSlotsForPlatformType`, and no backend logic exists to reconcile that; blocking it here is a deliberate MVP guardrail, not an oversight.
+- **`DeleteDisableDialog.tsx`** — the spec's "Delete/Disable" flow. **No hard-delete endpoint exists on the backend for accounts.** This dialog always performs the safe, reversible operation (`PATCH /api/accounts/:id { status: "disabled" }`), never a real delete, and requires the admin to type an exact confirmation string (`حذف #{accountNumber}`) before the button enables. The dialog's copy explicitly tells the admin this is a disable, not a destructive delete, and that history is preserved.
+- **`SlotOperations.tsx`** — per-slot dialog for changing slot status (`available`/`reserved`/`sold`/`disabled`) and managing customers: lists all `activeCustomers` with a per-customer status dropdown (`INACTIVE`/`REFUNDED`/`TRANSFERRED`/`CANCELLED` via `useUpdateCustomerStatus`), plus an "افزودن مشتری" sub-dialog to assign a new customer (`useAssignCustomer`). Multiple concurrent active customers per slot are explicitly allowed — no one-customer-per-slot enforcement is applied client-side, matching the current backend model.
+
+### C. Permission-Aware Capability Gating
+`lib/permissions.ts` adds `useAccountCapabilities()`, mapping the existing `useGetAdminMe()` response (`role: SUPER_ADMIN | ADMIN`, `isActive`) to a capability set: `canAddAccount`, `canEditAccount`, `canManageSlots`, `canManageCustomers`, `canDisableAccount` (any active admin), and `canHardDeleteAccount` (reserved for `SUPER_ADMIN`, unused today since no hard-delete endpoint exists). This is explicitly **not** a real permission system — there is no per-admin grant table — and is documented as a TODO for a future Staff Management phase. All new dialogs/buttons are gated through this hook instead of being hardcoded `disabled`.
+
+### D. Files Changed/Added
+- `lib/accountFormat.ts` — added `CREDENTIAL_SEPARATOR`, `formatAccountName()`, `sortSlots()`, `defaultSlotsForPlatformType()`.
+- `lib/permissions.ts` — new.
+- `components/accounts/AddAccountDialog.tsx`, `EditAccountDialog.tsx`, `DeleteDisableDialog.tsx`, `SlotOperations.tsx` — new.
+- `components/accounts/AccountCard.tsx` — rewritten to use the above (bracketed name, literal separator, sorted slots, always-visible active customers, corrected accordion field order, wired-in dialogs instead of disabled buttons).
+- `pages/accounts-workspace.tsx` — "افزودن اکانت" button now renders `AddAccountDialog` when `canAddAccount` is true, otherwise a disabled button with tooltip.
+
+### E. Validation
+- `pnpm run typecheck` (root) passes cleanly across all workspace packages.
+- Manually verified in the running preview: bracketed `Name` format, literal separator line, always-visible slot customers, corrected slot ordering, corrected accordion field order, Add Account flow (account + default slots), Edit Account flow, Disable flow with typed confirmation, and per-slot customer management — all functioning against the live backend with no schema/endpoint changes required.

@@ -1,4 +1,13 @@
-import type { SlotCustomer } from "@workspace/api-client-react";
+import type { AccountSlot, SlotCustomer } from "@workspace/api-client-react";
+
+/** Literal separator line rendered directly after "Backup:" in the credential block. */
+export const CREDENTIAL_SEPARATOR = "- - - - - - - - - - - - - - - - - - -";
+
+/** "Name: {gameTitle} [#{accountNumber}]" — employer's exact bracketed format. */
+export function formatAccountName(gameTitle: string | undefined, accountNumber: number): string {
+  const title = gameTitle?.trim() || "";
+  return title ? `${title} [#${accountNumber}]` : `[#${accountNumber}]`;
+}
 
 /**
  * Safely formats backupCodes for display, regardless of the actual JSON
@@ -92,4 +101,50 @@ const SLOT_STATUS_LABEL: Record<string, string> = {
 
 export function slotStatusLabel(status: string): string {
   return SLOT_STATUS_LABEL[status] ?? status;
+}
+
+/**
+ * Stable employer-friendly slot ordering: Z2 PS5, Z2 PS5 (duplicates kept),
+ * Z2 PS4, Z3 PS5, Z3 PS4 — falls back to createdAt for slots of the same
+ * (slotType, platform) pair. There is no `displayOrder` column in the DB;
+ * this is a pure display-layer sort over whatever slots the API returns.
+ */
+const SLOT_RANK: Record<string, number> = {
+  "Z2:PS5": 0,
+  "Z2:PS4": 1,
+  "Z3:PS5": 2,
+  "Z3:PS4": 3,
+};
+
+export function sortSlots<T extends Pick<AccountSlot, "slotType" | "platform" | "createdAt" | "id">>(
+  slots: T[],
+): T[] {
+  return [...slots].sort((a, b) => {
+    const rankA = SLOT_RANK[`${a.slotType}:${a.platform}`] ?? 99;
+    const rankB = SLOT_RANK[`${b.slotType}:${b.platform}`] ?? 99;
+    if (rankA !== rankB) return rankA - rankB;
+    const dateA = new Date(a.createdAt).getTime();
+    const dateB = new Date(b.createdAt).getTime();
+    if (dateA !== dateB) return dateA - dateB;
+    return a.id.localeCompare(b.id);
+  });
+}
+
+/** Default slot set created when adding a new account, keyed by platformType. */
+export function defaultSlotsForPlatformType(
+  platformType: "PS5_ONLY" | "PS4_PS5",
+): Array<{ slotType: "Z2" | "Z3"; platform: "PS4" | "PS5" }> {
+  if (platformType === "PS4_PS5") {
+    return [
+      { slotType: "Z2", platform: "PS5" },
+      { slotType: "Z2", platform: "PS5" },
+      { slotType: "Z2", platform: "PS4" },
+      { slotType: "Z3", platform: "PS5" },
+    ];
+  }
+  return [
+    { slotType: "Z2", platform: "PS5" },
+    { slotType: "Z2", platform: "PS5" },
+    { slotType: "Z3", platform: "PS5" },
+  ];
 }

@@ -2,26 +2,24 @@ import { useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import type { GameAccountsResponse } from "@workspace/api-client-react";
 import { Skeleton } from "@/components/ui/skeleton";
-import {
-  Eye,
-  EyeOff,
-  ChevronDown,
-  User,
-  History,
-  Lock,
-  Pencil,
-  Trash2,
-} from "lucide-react";
+import { Eye, EyeOff, ChevronDown, User, History, Lock } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { toPersianDigits, formatPersianDate } from "@/lib/persian";
 import {
+  formatAccountName,
   formatBackupCodes,
   formatCustomersInline,
   formatEnteredDate,
   formatSlotLabel,
+  sortSlots,
   slotStatusIcon,
   slotStatusLabel,
+  CREDENTIAL_SEPARATOR,
 } from "@/lib/accountFormat";
+import { useAccountCapabilities } from "@/lib/permissions";
+import { EditAccountDialog } from "@/components/accounts/EditAccountDialog";
+import { DeleteDisableDialog } from "@/components/accounts/DeleteDisableDialog";
+import { SlotOperations } from "@/components/accounts/SlotOperations";
 
 type AccountStatus = "available" | "sold" | "disabled";
 type AccountDetailType = GameAccountsResponse["accounts"][number];
@@ -131,28 +129,45 @@ function CredentialRow({
 
 // ------------------------------------------------------------------
 // SlotLines — vertical list of "Z2 5: ✅" / "Z2 5: ❌ phone (#order) & ..."
+// Rendered inline as part of the same LTR/monospace credential block, in
+// stable employer-friendly order (Z2 PS5, Z2 PS5, Z2 PS4, Z3 PS5, ...).
+// Customer data is shown whenever activeCustomers has records, regardless
+// of slot.status — never hidden due to a status mismatch.
 // ------------------------------------------------------------------
-function SlotLines({ slots }: { slots: AccountDetailType["slots"] }) {
+function SlotLines({
+  slots,
+  gameId,
+  canManageSlots,
+}: {
+  slots: AccountDetailType["slots"];
+  gameId: string;
+  canManageSlots: boolean;
+}) {
   if (slots.length === 0) return null;
+  const ordered = sortSlots(slots);
   return (
-    <div className="space-y-0.5" dir="ltr">
-      {slots.map((slot) => {
+    <div className="space-y-0.5">
+      {ordered.map((slot) => {
         const label = formatSlotLabel(slot.slotType, slot.platform);
         const icon = slotStatusIcon(slot.status);
-        const isOccupied = slot.status === "sold" || slot.status === "reserved";
         const customers = slot.activeCustomers ?? (slot.activeCustomer ? [slot.activeCustomer] : []);
-        const customersInline = isOccupied ? formatCustomersInline(customers) : "";
+        const customersInline = customers.length > 0 ? formatCustomersInline(customers) : "";
         return (
           <div
             key={slot.id}
             className="flex items-center gap-1.5 text-sm font-mono flex-wrap"
             title={slotStatusLabel(slot.status)}
           >
-            <span className="text-foreground/80">{label}:</span>
+            <span dir="ltr" className="text-foreground/80">
+              {label}:
+            </span>
             <span>{icon}</span>
             {customersInline && (
-              <span className="text-muted-foreground break-all">{customersInline}</span>
+              <span dir="ltr" className="text-muted-foreground break-all">
+                {customersInline}
+              </span>
             )}
+            <SlotOperations slot={slot} gameId={gameId} disabled={!canManageSlots} />
           </div>
         );
       })}
@@ -163,10 +178,21 @@ function SlotLines({ slots }: { slots: AccountDetailType["slots"] }) {
 // ------------------------------------------------------------------
 // AccountDetailsAccordion — "مشاهده اطلاعات اکانت"
 // ------------------------------------------------------------------
-function AccountDetailsAccordion({ account }: { account: AccountDetailType }) {
+function AccountDetailsAccordion({
+  account,
+  gameTitle,
+  gameId,
+  canDisable,
+}: {
+  account: AccountDetailType;
+  gameTitle: string;
+  gameId: string;
+  canDisable: boolean;
+}) {
   const [open, setOpen] = useState(false);
   const [emailPwRevealed, setEmailPwRevealed] = useState(false);
   const [familyPwRevealed, setFamilyPwRevealed] = useState(false);
+  // "Entered Date" is account.birthDate — never the DB createdAt timestamp.
   const enteredDate = formatEnteredDate(account.birthDate);
 
   return (
@@ -186,6 +212,7 @@ function AccountDetailsAccordion({ account }: { account: AccountDetailType }) {
       </button>
       <AccordionPanel open={open}>
         <div className="px-3 pb-3 space-y-2">
+          {/* Exact employer-required block — must appear first, in this order */}
           <div className="bg-muted/20 rounded-lg px-3 py-2 border border-border/20 space-y-0.5">
             <CredentialRow label="Email" value={account.email} />
             <CredentialRow
@@ -196,20 +223,27 @@ function AccountDetailsAccordion({ account }: { account: AccountDetailType }) {
               onToggle={() => setEmailPwRevealed((v) => !v)}
             />
             <CredentialRow label="Online ID" value={account.onlineId} />
-            <CredentialRow label="Entered Date" value={enteredDate} />
-            <CredentialRow label="Family Management" value={account.familyManagementEmail} />
-            <CredentialRow
-              label="Family Management Pass"
-              value={account.familyManagementPassword}
-              secret
-              revealed={familyPwRevealed}
-              onToggle={() => setFamilyPwRevealed((v) => !v)}
-            />
+            <CredentialRow label="Entered Date" value={enteredDate ?? "—"} />
+            <CredentialRow label="Family Management" value={account.familyManagementEmail ?? "—"} />
+            {account.familyManagementPassword && (
+              <CredentialRow
+                label="Family Management Password"
+                value={account.familyManagementPassword}
+                secret
+                revealed={familyPwRevealed}
+                onToggle={() => setFamilyPwRevealed((v) => !v)}
+              />
+            )}
+          </div>
+
+          {/* Secondary/optional fields — after the required block */}
+          <div className="bg-muted/20 rounded-lg px-3 py-2 border border-border/20 space-y-0.5">
             <CredentialRow label="Backup Codes" value={formatBackupCodes(account.backupCodes)} />
             <CredentialRow
               label="Platform Type"
               value={account.platformType ? PLATFORM_TYPE_LABEL[account.platformType] ?? account.platformType : null}
             />
+            <CredentialRow label="Status" value={account.status} />
           </div>
 
           {account.notes && (
@@ -219,9 +253,10 @@ function AccountDetailsAccordion({ account }: { account: AccountDetailType }) {
             </div>
           )}
 
+          {/* DB metadata — secondary area, never a substitute for Entered Date */}
           <div className="grid grid-cols-2 gap-2 text-xs text-muted-foreground">
             <div className="bg-muted/20 rounded-md px-2.5 py-2 border border-border/20">
-              <p className="mb-0.5 font-sans">تاریخ ثبت</p>
+              <p className="mb-0.5 font-sans">تاریخ ثبت در سیستم</p>
               <p className="text-foreground/80 font-sans">{formatPersianDate(account.createdAt)}</p>
             </div>
             <div className="bg-muted/20 rounded-md px-2.5 py-2 border border-border/20">
@@ -230,22 +265,12 @@ function AccountDetailsAccordion({ account }: { account: AccountDetailType }) {
             </div>
           </div>
 
-          {/*
-            TODO(Phase 3 — Operations): wire "حذف کامل اکانت" to a real
-            confirmation modal + DELETE endpoint once the permission model
-            (admin role -> allowed actions) is implemented. Until then this
-            control must stay disabled — never expose a working delete
-            without real permission checks + confirmation.
-          */}
-          <button
-            type="button"
-            disabled
-            title="نیازمند سطح دسترسی مدیر ارشد — در فاز عملیات فعال می‌شود"
-            className="w-full flex items-center justify-center gap-1.5 text-xs font-medium text-red-400/50 border border-red-500/20 rounded-md py-2 cursor-not-allowed opacity-60"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-            <span>حذف کامل اکانت</span>
-          </button>
+          <DeleteDisableDialog
+            account={account}
+            gameTitle={gameTitle}
+            gameId={gameId}
+            canDisable={canDisable}
+          />
         </div>
       </AccordionPanel>
     </div>
@@ -347,11 +372,24 @@ function AccountHistoryAccordion({ account }: { account: AccountDetailType }) {
 
 // ------------------------------------------------------------------
 // AccountCard — the main Telegram Saved Messages-style card unit
+//
+// Main display block always renders, in this exact order, regardless of
+// which operations UI is added around it (PART J):
+//   Name / User / Pass / Backup / separator / slot lines
 // ------------------------------------------------------------------
-export function AccountCard({ account, game }: { account: AccountDetailType; game?: GameSummary }) {
+export function AccountCard({
+  account,
+  game,
+  gameId,
+}: {
+  account: AccountDetailType;
+  game?: GameSummary;
+  gameId: string;
+}) {
   const [pwRevealed, setPwRevealed] = useState(false);
+  const capabilities = useAccountCapabilities();
 
-  const name = `${game?.title ?? ""} ${toPersianDigits(account.accountNumber)}`.trim();
+  const name = formatAccountName(game?.title, account.accountNumber);
 
   return (
     <motion.div
@@ -370,25 +408,13 @@ export function AccountCard({ account, game }: { account: AccountDetailType; gam
           <span className="text-sm font-bold text-foreground">
             اکانت #{toPersianDigits(account.accountNumber)}
           </span>
-          {/*
-            TODO(Phase 3 — Operations): enable edit/delete once the admin
-            permission model exists. Rendered disabled so the workspace UI
-            is ready for permission gating without exposing unsafe actions.
-          */}
-          <button
-            type="button"
-            disabled
-            title="نیازمند سطح دسترسی — در فاز عملیات فعال می‌شود"
-            className="text-muted-foreground/50 hover:text-foreground p-1 rounded cursor-not-allowed"
-          >
-            <Pencil className="w-3.5 h-3.5" />
-          </button>
+          <EditAccountDialog account={account} gameId={gameId} disabled={!capabilities.canEditAccount} />
         </div>
       </div>
 
       <div className="px-4 py-3 space-y-3">
-        {/* ── Employer format: Name / User / Pass / Backup ── */}
-        <div className="bg-muted/30 rounded-lg px-3 py-2 border border-border/20 space-y-0.5">
+        {/* ── Employer format: Name / User / Pass / Backup / separator / slots ── */}
+        <div dir="ltr" className="bg-muted/30 rounded-lg px-3 py-2 border border-border/20 space-y-0.5">
           <CredentialRow label="Name" value={name} bold />
           <CredentialRow label="User" value={account.email} />
           <CredentialRow
@@ -399,17 +425,24 @@ export function AccountCard({ account, game }: { account: AccountDetailType; gam
             onToggle={() => setPwRevealed((v) => !v)}
           />
           <CredentialRow label="Backup" value={formatBackupCodes(account.backupCodes)} />
+
+          {account.slots.length > 0 && (
+            <>
+              <div className="py-1 text-muted-foreground/50 text-xs font-mono select-none">
+                {CREDENTIAL_SEPARATOR}
+              </div>
+              <SlotLines slots={account.slots} gameId={gameId} canManageSlots={capabilities.canManageSlots} />
+            </>
+          )}
         </div>
 
-        {/* ── Separator + slot lines ── */}
-        {account.slots.length > 0 && (
-          <div className="border-t border-dashed border-border/40 pt-2">
-            <SlotLines slots={account.slots} />
-          </div>
-        )}
-
         {/* ── Accordions ── */}
-        <AccountDetailsAccordion account={account} />
+        <AccountDetailsAccordion
+          account={account}
+          gameTitle={game?.title ?? ""}
+          gameId={gameId}
+          canDisable={capabilities.canDisableAccount}
+        />
         <AccountHistoryAccordion account={account} />
       </div>
     </motion.div>
